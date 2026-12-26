@@ -1,0 +1,147 @@
+name: Build MIXRUM v2.2 (macOS AU + Windows VST3)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-macos-au:
+    name: macOS Universal AU (Logic Pro)
+    runs-on: macos-26
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Locate & Extract ZIP
+        run: |
+          set -e
+          if [ -f "CMakeLists.txt" ]; then
+            SRC_DIR="."
+          else
+            if [ -f "Mixrum_v2.2_Prompt_RefClone.zip" ]; then
+              ZIP_FILE="Mixrum_v2.2_Prompt_RefClone.zip"
+            else
+              ZIP_FILE=$(ls -t *.zip 2>/dev/null | head -n 1)
+            fi
+
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: Repo kok dizininde .zip dosyasi bulunamadi!"
+              exit 1
+            fi
+
+            echo "Acilan ZIP: $ZIP_FILE"
+            rm -rf extracted
+            mkdir -p extracted
+            unzip -oq "$ZIP_FILE" -d extracted
+
+            CMAKE_FILE=$(find extracted -maxdepth 3 -name "CMakeLists.txt" -not -path "*/__MACOSX/*" | head -n 1)
+            if [ -z "$CMAKE_FILE" ]; then
+              echo "ERROR: ZIP icinde CMakeLists.txt bulunamadi!"
+              exit 1
+            fi
+            SRC_DIR=$(dirname "$CMAKE_FILE")
+          fi
+          echo "SRC_DIR=$SRC_DIR" >> "$GITHUB_ENV"
+
+      - name: Configure CMake (AU Only, Universal arm64 + x86_64)
+        run: |
+          cmake -S "$SRC_DIR" -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMIXRUM_AU_ONLY=ON \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Build MIXRUM_AU
+        run: cmake --build build --config Release --target MIXRUM_AU --parallel 3
+
+      - name: Codesign & Package for Logic Pro
+        run: |
+          set -e
+          mkdir -p release_au
+          AU_PATH=$(find build -type d -name "MIXRUM.component" | head -n 1)
+          if [ -z "$AU_PATH" ]; then
+            echo "ERROR: MIXRUM.component bulunamadi!"
+            exit 1
+          fi
+
+          cp -R "$AU_PATH" release_au/MIXRUM.component
+          xattr -cr release_au/MIXRUM.component || true
+          codesign --force --deep --sign - release_au/MIXRUM.component
+          ditto -c -k --sequesterRsrc release_au MIXRUM-v2.2-LogicPro-AU.zip
+          ls -lh MIXRUM-v2.2-LogicPro-AU.zip
+
+      - name: Upload Logic Pro AU Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MIXRUM-v2.2-LogicPro-AU
+          path: MIXRUM-v2.2-LogicPro-AU.zip
+
+  build-windows:
+    name: Windows x64 (VST3 + Standalone)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Locate & Extract ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Test-Path "CMakeLists.txt") {
+            $srcDir = (Get-Location).Path
+          } else {
+            if (Test-Path "Mixrum_v2.2_Prompt_RefClone.zip") {
+              $zipFile = Get-Item "Mixrum_v2.2_Prompt_RefClone.zip"
+            } else {
+              $zipFile = Get-ChildItem -Filter "*.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            }
+
+            if (-not $zipFile) {
+              Write-Error "Repo kok dizininde .zip dosyasi bulunamadi!"
+              exit 1
+            }
+
+            Write-Host "Acilan ZIP: $($zipFile.Name)"
+            if (Test-Path "extracted") { Remove-Item -Recurse -Force "extracted" }
+            Expand-Archive -Path $zipFile.FullName -DestinationPath "extracted" -Force
+
+            $cmakeFile = Get-ChildItem -Path "extracted" -Recurse -Filter "CMakeLists.txt" |
+              Where-Object { $_.FullName -notmatch "__MACOSX" } | Select-Object -First 1
+            if (-not $cmakeFile) {
+              Write-Error "ZIP icinde CMakeLists.txt bulunamadi!"
+              exit 1
+            }
+            $srcDir = $cmakeFile.Directory.FullName
+          }
+          "SRC_DIR=$srcDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Configure CMake (Windows x64)
+        shell: pwsh
+        run: cmake -S "$env:SRC_DIR" -B build -A x64
+
+      - name: Build MIXRUM (VST3 + Standalone)
+        shell: pwsh
+        run: cmake --build build --config Release --target MIXRUM_VST3 MIXRUM_Standalone --parallel
+
+      - name: Stage Windows Release Files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "release_win" | Out-Null
+
+          $vst3 = Get-ChildItem -Path "build" -Recurse -Directory -Filter "MIXRUM.vst3" | Select-Object -First 1
+          if (-not $vst3) {
+            Write-Error "MIXRUM.vst3 bulunamadi!"
+            exit 1
+          }
+          Copy-Item -Recurse -Force $vst3.FullName "release_win\MIXRUM.vst3"
+
+          $exe = Get-ChildItem -Path "build" -Recurse -File -Filter "MIXRUM.exe" | Select-Object -First 1
+          if ($exe) { Copy-Item -Force $exe.FullName "release_win\MIXRUM.exe" }
+
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MIXRUM-v2.2-Windows-x64
+          path: release_win
