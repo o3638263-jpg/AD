@@ -37,7 +37,7 @@ jobs:
 
       - name: Configure CMake (Auto-Detect VS Generator, VST3 Only)
         shell: pwsh
-        run: cmake -S "$env:SRC_DIR" -B build -A x64 -DDRIPT_BUILD_TESTS=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        run: cmake -S "$env:SRC_DIR" -B build -A x64 "-DDRIPT_BUILD_TESTS=ON" "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
 
       - name: Build VST3 & Physics Tests (Release)
         shell: pwsh
